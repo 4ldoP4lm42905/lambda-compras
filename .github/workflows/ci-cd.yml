@@ -1,0 +1,98 @@
+# Pipeline CI/CD de las funciones Lambda
+#  1. build-test : tests unitarios (JUnit) + fat jar
+#  2. provision  : crea/valida SQS (cola + DLQ) y la tabla DynamoDB
+#  3. deploy     : crea/actualiza las funciones y el trigger SQS -> Lambda
+#  4. e2e        : envia un mensaje real a la cola y verifica que llego a DynamoDB
+#
+# Secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, JWT_SECRET, EC2_HOST
+# (En AWS Academy las credenciales cambian cada vez que inicias el lab: actualizalas en los secrets.)
+name: CI-CD lambda-compras
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Tests + empaquetado
+        run: mvn -B verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lambda-jar
+          path: target/lambda-compras.jar
+
+  provision:
+    needs: build-test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: SQS + DynamoDB
+        run: ./scripts/provision-cloud.sh
+
+  deploy:
+    needs: provision
+    runs-on: ubuntu-latest
+    environment: produccion
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: lambda-jar
+          path: target
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Desplegar funciones y trigger SQS
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          COMPRAS_API_URL: ${{ secrets.EC2_HOST && format('http://{0}:8080', secrets.EC2_HOST) || '' }}
+        run: ./scripts/deploy-lambda.sh
+
+  e2e:
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Productor -> SQS -> Lambda -> DynamoDB
+        run: |
+          set -euo pipefail
+          ID=$(( 900000 + GITHUB_RUN_NUMBER ))
+          URL=$(aws sqs get-queue-url --queue-name compras-queue --query QueueUrl --output text)
+          aws sqs send-message --queue-url "$URL" --message-body \
+            "{\"evento\":\"CompraCreada\",\"idCompra\":$ID,\"idUsuario\":0,\"emailUsuario\":\"ci@github\",\"idVideojuego\":1,\"montoTotal\":1000}"
+          for i in $(seq 1 20); do
+            ITEM=$(aws dynamodb get-item --table-name compras-procesadas \
+              --key "{\"idCompra\":{\"N\":\"$ID\"}}" --output json)
+            if echo "$ITEM" | grep -q '"estado"'; then echo "$ITEM"; echo "OK: mensaje procesado por la Lambda"; exit 0; fi
+            sleep 5
+          done
+          echo "El mensaje no aparecio en DynamoDB"; exit 1

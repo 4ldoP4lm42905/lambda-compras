@@ -1,0 +1,13 @@
+{
+  "Records": [
+    {
+      "messageId": "prueba-manual-1",
+      "receiptHandle": "dummy",
+      "body": "{\"evento\":\"CompraCreada\",\"idCompra\":9001,\"idUsuario\":1,\"emailUsuario\":\"admin@duoc.cl\",\"idVideojuego\":10,\"montoTotal\":19990.00,\"fechaCompra\":\"2026-11-23T21:00:00\"}",
+      "attributes": {},
+      "messageAttributes": {},
+      "eventSource": "aws:sqs",
+      "awsRegion": "us-east-1"
+    }
+  ]
+}
