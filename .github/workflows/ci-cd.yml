@@ -6,13 +6,18 @@
 #
 # Secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, JWT_SECRET, EC2_HOST
 # (En AWS Academy las credenciales cambian cada vez que inicias el lab: actualizalas en los secrets.)
+#
+# Estrategia de ramas (Git Flow simplificado):
+#   feature/*  -> Pull Request a develop : solo build + tests (integracion continua)
+#   develop    -> push                   : build + tests
+#   main       -> Pull Request desde develop y push/merge : build + tests + imagen + provision cloud + deploy en AWS
 name: CI-CD lambda-compras
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
-    branches: [main]
+    branches: [main, develop]
   workflow_dispatch:
 
 env:
@@ -37,7 +42,7 @@ jobs:
 
   provision:
     needs: build-test
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
